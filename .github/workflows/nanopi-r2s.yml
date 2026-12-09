@@ -1,0 +1,48 @@
+name: Build NanoPi R2S firmware
+
+on:
+  push:
+    branches: [main, nanopi-r2s-pppoe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          # A full OpenWrt build needs more space than the runner starts with.
+          sudo rm -rf /usr/local/lib/android
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates cpio file flex gawk gettext git \
+            libelf-dev libgnutls28-dev libncurses-dev libssl-dev python3-dev \
+            python3-pyelftools python3-setuptools rsync swig time unzip uuid-dev \
+            wget zlib1g-dev zstd
+
+      - name: Build firmware from source
+        run: |
+          cp nanopi-r2s-pppoe.config .config
+          make defconfig
+          make -j"$(nproc)" V=s
+
+      - name: Generate firmware checksums
+        working-directory: bin/targets/rockchip/armv8
+        run: sha256sum *-friendlyarm_nanopi-r2s-{ext4,squashfs}-sysupgrade.img.gz > firmware.sha256
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: nanopi-r2s-pppoe-firmware
+          path: |
+            bin/targets/rockchip/armv8/*-friendlyarm_nanopi-r2s-*-sysupgrade.img.gz
+            bin/targets/rockchip/armv8/firmware.sha256
+          if-no-files-found: error
