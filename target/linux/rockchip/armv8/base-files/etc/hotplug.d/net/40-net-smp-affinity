@@ -24,8 +24,8 @@ set_interface_core() {
 	[ -z "${device}" ] && device="$interface"
 
 	local irq=$(get_device_irq "$device")
-
-	echo "${core_mask}" > /proc/irq/${irq}/smp_affinity
+	[ -n "${irq}" ] && [ -w "/proc/irq/${irq}/smp_affinity" ] && \
+		echo "${core_mask}" > /proc/irq/${irq}/smp_affinity
 }
 
 case "$(board_name)" in
@@ -49,8 +49,14 @@ friendlyarm,nanopi-r2s-plus|\
 radxa,cm3-io|\
 xunlong,orangepi-r1-plus|\
 xunlong,orangepi-r1-plus-lts)
-	set_interface_core 2 "eth0"
-	set_interface_core 4 "eth1" "xhci-hcd:usb[0-9]+"
+	case "$INTERFACE" in
+	eth0)
+		set_interface_core 2 "eth0"
+		;;
+	eth1)
+		set_interface_core 4 "eth1" "xhci-hcd:usb[0-9]+"
+		;;
+	esac
 	;;
 friendlyarm,nanopi-m5|\
 friendlyarm,nanopi-r4s|\

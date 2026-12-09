@@ -1,0 +1,52 @@
+From: OpenWrt NanoPi R2S PPPoE Performance Tuning
+Subject: [PATCH] arm64: dts: rockchip: tune NanoPi R2S for gigabit PPPoE throughput
+
+Add higher CPU operating performance points (1392 MHz and 1512 MHz, both
+supported by clk-rk3328.c and within the RK805 vdd_arm 1.45V regulator
+limit), tune the integrated Synopsys GMAC (gmac2io / WAN) DMA burst
+parameters (8-beat TX/RX PBL with address-aligned fixed bursts), and
+configure xHCI hardware interrupt moderation (20 us) plus USB2 LPM
+disable on the USB 3.0 DWC3 controller hosting the RTL8153B LAN NIC.
+
+Note: Sustained 1512 MHz operation under full gigabit routing load
+requires adequate heatsinking (such as the standard aluminum R2S case
+with thermal pad).
+
+--- a/arch/arm64/boot/dts/rockchip/rk3328-nanopi-r2s.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3328-nanopi-r2s.dts
+@@ -10,4 +10,35 @@
+ / {
+ 	model = "FriendlyElec NanoPi R2S";
+ 	compatible = "friendlyarm,nanopi-r2s", "rockchip,rk3328";
+ };
++
++&cpu0_opp_table {
++	opp-1392000000 {
++		opp-hz = /bits/ 64 <1392000000>;
++		opp-microvolt = <1325000>;
++		clock-latency-ns = <40000>;
++	};
++
++	opp-1512000000 {
++		opp-hz = /bits/ 64 <1512000000>;
++		opp-microvolt = <1375000>;
++		clock-latency-ns = <40000>;
++	};
++};
++
++&gmac2io {
++	snps,aal;
++	snps,fixed-burst;
++	snps,txpbl = <0x8>;
++	snps,rxpbl = <0x8>;
++};
++
++&usbdrd3 {
++	/*
++	 * Moderate USB 3.0 xHCI TRB completion interrupts to 20 us (80 x 250 ns)
++	 * so the RTL8153B LAN adapter batches completions cleanly under heavy
++	 * bidirectional gigabit PPPoE traffic without starving CPU cores.
++	 */
++	imod-interval-ns = <20000>;
++	usb2-lpm-disable;
++};

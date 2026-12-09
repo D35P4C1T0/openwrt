@@ -116,7 +116,7 @@ define Device/friendlyarm_nanopi-r2s
   $(Device/rk3328)
   DEVICE_VENDOR := FriendlyARM
   DEVICE_MODEL := NanoPi R2S
-  DEVICE_PACKAGES := kmod-usb-net-rtl8152
+  DEVICE_PACKAGES := kmod-usb-net-rtl8152 ethtool
 endef
 TARGET_DEVICES += friendlyarm_nanopi-r2s
 

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Re-apply link-safe NanoPi R2S IRQ/RPS/GRO tuning on interface up.
+# (firewall4's /etc/hotplug.d/iface/20-firewall already reloads fw4 for PPPoE.)
+
+[ "$ACTION" = "ifup" ] || exit 0
+
+case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
+friendlyarm,nanopi-r2s|\
+friendlyarm,nanopi-r2s-plus)
+	;;
+*)
+	exit 0
+	;;
+esac
+
+case "$DEVICE" in
+eth0|eth1|br-lan|pppoe-*)
+	;;
+*)
+	exit 0
+	;;
+esac
+
+# Re-assert IRQ pinning (stmmac re-requests IRQ on open) + non-disruptive GRO/RPS
+[ -x /etc/init.d/nanopi-r2s-tune ] && /etc/init.d/nanopi-r2s-tune reload
+
+exit 0

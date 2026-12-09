@@ -1,9 +1,11 @@
 part uuid ${devtype} ${devnum}:2 uuid
+extra_bootargs='';
 
 if test $soc = 'rk3308'; then
 	serial_addr=',0xff0c0000'; serial_port='ttyS2';
 elif test $soc = 'rk3328'; then
 	serial_addr=',0xff130000'; serial_port='ttyS2';
+	extra_bootargs=' mitigations=off usbcore.autosuspend=-1';
 elif test $soc = 'rk3399'; then
 	serial_addr=',0xff1a0000'; serial_port='ttyS2';
 elif test $soc = 'rk3528'; then
@@ -16,7 +18,7 @@ elif test $soc = 'rk3588'; then
 	serial_addr=',0xfeb50000'; serial_port='ttyS2';
 fi
 
-setenv bootargs "console=${serial_port},1500000 earlycon=uart8250,mmio32${serial_addr} root=PARTUUID=${uuid} rw rootwait";
+setenv bootargs "console=${serial_port},1500000 earlycon=uart8250,mmio32${serial_addr} root=PARTUUID=${uuid} rw rootwait${extra_bootargs}";
 
 load ${devtype} ${devnum}:1 ${kernel_addr_r} kernel.img
 

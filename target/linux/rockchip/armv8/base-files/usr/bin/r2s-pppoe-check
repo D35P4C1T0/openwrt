@@ -1,0 +1,94 @@
+#!/bin/sh
+# Diagnostic verification tool for NanoPi R2S Gigabit PPPoE tuning
+
+echo "=== NanoPi R2S PPPoE Tuning Check ==="
+echo "Board:    $(cat /tmp/sysinfo/board_name 2>/dev/null || echo unknown)"
+echo "Kernel:   $(uname -r)"
+echo "Cmdline:  $(cat /proc/cmdline)"
+echo ""
+
+echo "--- CPU Frequency & Thermal ---"
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	[ -d "$p" ] || continue
+	cur="$(cat "$p/scaling_cur_freq" 2>/dev/null)"
+	max="$(cat "$p/scaling_max_freq" 2>/dev/null)"
+	gov="$(cat "$p/scaling_governor" 2>/dev/null)"
+	echo "$(basename "$p"): cur=${cur:-?} kHz  max=${max:-?} kHz  governor=${gov:-?}"
+done
+for tz in /sys/class/thermal/thermal_zone*; do
+	[ -d "$tz" ] || continue
+	t="$(cat "$tz/temp" 2>/dev/null)"
+	type="$(cat "$tz/type" 2>/dev/null)"
+	[ -n "$t" ] && echo "Thermal ($type): $((t / 1000)).$(((t % 1000) / 100)) C"
+done
+echo ""
+
+echo "--- IRQ Affinity (expect eth0 -> CPU1 [2], xhci-hcd -> CPU2 [4]) ---"
+grep -E '(^|[ ,])eth0([ ,]|$)|xhci-hcd:usb[0-9]+' /proc/interrupts | while read -r line; do
+	irq="$(echo "$line" | sed 's/:.*//' | tr -d ' ')"
+	aff="$(cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)"
+	eff="$(cat "/proc/irq/${irq}/effective_affinity_list" 2>/dev/null)"
+	echo "IRQ ${irq} [mask=${aff} cpu=${eff}]: ${line}"
+done
+echo ""
+
+echo "--- RPS / NAPI / GRO Timers (expect eth0/eth1 rps=9, br-lan/pppoe-* rps=0) ---"
+for dev in eth0 eth1 br-lan /sys/class/net/pppoe-*; do
+	dev="$(basename "$dev")"
+	[ -d "/sys/class/net/$dev" ] || continue
+	rps="$(cat "/sys/class/net/$dev/queues/rx-0/rps_cpus" 2>/dev/null)"
+	rfs="$(cat "/sys/class/net/$dev/queues/rx-0/rps_flow_cnt" 2>/dev/null)"
+	defer="$(cat "/sys/class/net/$dev/napi_defer_hard_irqs" 2>/dev/null)"
+	gro_t="$(cat "/sys/class/net/$dev/gro_flush_timeout" 2>/dev/null)"
+	mtu="$(cat "/sys/class/net/$dev/mtu" 2>/dev/null)"
+	qlen="$(cat "/sys/class/net/$dev/tx_queue_len" 2>/dev/null)"
+	printf "%-12s mtu=%-4s qlen=%-4s rps=%-2s rfs=%-2s napi_defer=%-2s gro_timeout=%s\n" \
+		"$dev" "${mtu:--}" "${qlen:--}" "${rps:--}" "${rfs:--}" "${defer:--}" "${gro_t:--}"
+done
+echo ""
+
+echo "--- Key Sysctls ---"
+for k in net.core.default_qdisc net.core.netdev_budget net.core.netdev_max_backlog \
+         net.core.gro_normal_batch net.core.rps_sock_flow_entries \
+         net.netfilter.nf_conntrack_max net.netfilter.nf_conntrack_checksum \
+         net.netfilter.nf_conntrack_tcp_be_liberal; do
+	sysctl "$k" 2>/dev/null
+done
+echo ""
+
+echo "--- Active Qdiscs ---"
+for dev in eth0 eth1; do
+	[ -d "/sys/class/net/$dev" ] || continue
+	if command -v tc >/dev/null 2>&1; then
+		tc qdisc show dev "$dev"
+	else
+		ip -o link show dev "$dev" 2>/dev/null | sed -n 's/.*\(qdisc [^ ]*\).*/'"$dev"': \1/p'
+	fi
+done
+echo ""
+
+if command -v ethtool >/dev/null 2>&1; then
+	echo "--- NIC Offloads & Coalescing ---"
+	for dev in eth0 eth1; do
+		[ -d "/sys/class/net/$dev" ] || continue
+		echo "[$dev]"
+		ethtool -k "$dev" 2>/dev/null | grep -E 'rx-checksumming|tx-checksumming|scatter-gather|tcp-segmentation-offload|generic-segmentation-offload|generic-receive-offload|rx-gro-list'
+		ethtool -c "$dev" 2>/dev/null | grep -E 'rx-usecs:|tx-usecs:|tx-frames:'
+		ethtool -g "$dev" 2>/dev/null | grep -A 5 'Current hardware settings'
+		ethtool --show-eee "$dev" 2>/dev/null | head -n 2
+	done
+	echo ""
+fi
+
+echo "--- Firewall4 Flow Offloading ---"
+echo "UCI flow_offloading:    $(uci -q get firewall.@defaults[0].flow_offloading || echo unset)"
+echo "UCI flow_offloading_hw: $(uci -q get firewall.@defaults[0].flow_offloading_hw || echo unset)"
+if command -v nft >/dev/null 2>&1; then
+	nft list flowtables 2>/dev/null || echo "(no flowtables active)"
+fi
+if [ -r /proc/net/nf_conntrack ]; then
+	total="$(wc -l < /proc/net/nf_conntrack)"
+	offloaded="$(grep -c '\[OFFLOAD\]' /proc/net/nf_conntrack 2>/dev/null)"
+	offloaded="${offloaded:-0}"
+	echo "Conntrack entries: total=${total}, offloaded=${offloaded}"
+fi

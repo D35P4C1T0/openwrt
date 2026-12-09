@@ -1,0 +1,124 @@
+#!/bin/sh /etc/rc.common
+# NanoPi R2S hardware/driver runtime tuning for 940 Mbps PPPoE throughput
+
+START=26
+USE_PROCD=1
+
+LOCK_FILE="/var/lock/nanopi-r2s-tune.lock"
+
+is_r2s() {
+	case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
+	friendlyarm,nanopi-r2s|\
+	friendlyarm,nanopi-r2s-plus)
+		return 0
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
+log_err() {
+	logger -p warn -t nanopi-r2s-tune "$*"
+}
+
+set_sysfs() {
+	local val="$1"
+	local path="$2"
+	if [ -w "$path" ]; then
+		echo "$val" > "$path" 2>/dev/null || log_err "failed writing '$val' to $path"
+	fi
+}
+
+tune_cpufreq() {
+	local gov
+	for gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+		set_sysfs "performance" "$gov"
+	done
+}
+
+# Link-safe tuning: never drops carrier or restarts PHY autonegotiation.
+tune_runtime() {
+	if [ -d /sys/class/net/eth0 ]; then
+		set_sysfs 2 /sys/class/net/eth0/napi_defer_hard_irqs
+		set_sysfs 30000 /sys/class/net/eth0/gro_flush_timeout
+		ip link set dev eth0 txqueuelen 2000 2>/dev/null || \
+			log_err "failed setting eth0 txqueuelen"
+	fi
+
+	if [ -d /sys/class/net/eth1 ]; then
+		set_sysfs 2 /sys/class/net/eth1/napi_defer_hard_irqs
+		set_sysfs 20000 /sys/class/net/eth1/gro_flush_timeout
+		ip link set dev eth1 txqueuelen 2000 2>/dev/null || \
+			log_err "failed setting eth1 txqueuelen"
+	fi
+
+	# Coalescing on stmmac updates registers live without link reset.
+	# RK3328 gmac_clk is 125 MHz -> MIN_DMA_RIWT (0x10) requires rx-usecs >= 33.
+	if command -v ethtool >/dev/null 2>&1 && [ -d /sys/class/net/eth0 ]; then
+		ethtool -C eth0 rx-usecs 40 tx-usecs 500 tx-frames 32 2>/dev/null || \
+			log_err "ethtool -C eth0 failed"
+	fi
+
+	# Re-assert IRQ pinning and RPS masks now that interfaces are UP.
+	[ -x /usr/libexec/platform/packet-steering.sh ] && \
+		/usr/libexec/platform/packet-steering.sh
+}
+
+# Boot-only hardware tuning that can briefly reset the link; guard so it only
+# runs when the hardware is not already at the desired setting.
+tune_boot_once() {
+	command -v ethtool >/dev/null 2>&1 || return 0
+
+	if [ -d /sys/class/net/eth0 ]; then
+		local cur_rx cur_tx
+		cur_rx="$(ethtool -g eth0 2>/dev/null | awk '/Current hardware settings:/{f=1;next} f && /^RX:/{print $2; exit}')"
+		cur_tx="$(ethtool -g eth0 2>/dev/null | awk '/Current hardware settings:/{f=1;next} f && /^TX:/{print $2; exit}')"
+		if [ "$cur_rx" != "1024" ] || [ "$cur_tx" != "1024" ]; then
+			ethtool -G eth0 rx 1024 tx 1024 2>/dev/null || \
+				log_err "ethtool -G eth0 rx 1024 tx 1024 failed"
+		fi
+
+		if ethtool --show-eee eth0 2>/dev/null | grep -qi "EEE status:.*enabled"; then
+			ethtool --set-eee eth0 eee off 2>/dev/null || \
+				log_err "ethtool --set-eee eth0 off failed"
+		fi
+	fi
+
+	if [ -d /sys/class/net/eth1 ]; then
+		if ethtool --show-eee eth1 2>/dev/null | grep -qi "EEE status:.*enabled"; then
+			ethtool --set-eee eth1 eee off 2>/dev/null || \
+				log_err "ethtool --set-eee eth1 off failed"
+		fi
+	fi
+}
+
+with_lock() {
+	mkdir -p /var/lock
+	(
+		flock -x 9 || exit 0
+		"$@"
+	) 9>"$LOCK_FILE"
+}
+
+do_start() {
+	is_r2s || return 0
+	tune_cpufreq
+	[ -f /etc/sysctl.d/90-nanopi-r2s-pppoe.conf ] && \
+		sysctl -e -p /etc/sysctl.d/90-nanopi-r2s-pppoe.conf >/dev/null 2>&1 || true
+	tune_boot_once
+	tune_runtime
+}
+
+do_reload() {
+	is_r2s || return 0
+	tune_runtime
+}
+
+start_service() {
+	with_lock do_start
+}
+
+reload_service() {
+	with_lock do_reload
+}

@@ -1,0 +1,92 @@
+#!/bin/sh
+# First-boot PPPoE gigabit defaults for FriendlyARM NanoPi R2S
+# Only sets values that are unset so sysupgrade preserves user choices.
+
+. /lib/functions.sh
+
+board="$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+case "$board" in
+friendlyarm,nanopi-r2s|\
+friendlyarm,nanopi-r2s-plus)
+	;;
+*)
+	exit 0
+	;;
+esac
+
+# 1. Enable Software Flow Offloading (nf_flow_table) + WAN TCP MSS clamping if unset
+if [ -s /etc/config/firewall ]; then
+	if ! uci -q get firewall.@defaults[0].flow_offloading >/dev/null; then
+		uci -q batch <<-EOF
+			set firewall.@defaults[0].flow_offloading='1'
+			set firewall.@defaults[0].flow_offloading_hw='0'
+		EOF
+	fi
+
+	enable_wan_mtu_fix() {
+		local cfg="$1"
+		local name mtu_fix
+		config_get name "$cfg" name
+		config_get mtu_fix "$cfg" mtu_fix
+		[ "$name" = "wan" ] && [ -z "$mtu_fix" ] && \
+			uci -q set "firewall.${cfg}.mtu_fix='1'"
+	}
+	config_load firewall
+	config_foreach enable_wan_mtu_fix zone
+	uci -q commit firewall
+fi
+
+# 2. Enable platform packet steering (zero-contention 4-core pipeline) if unset
+if [ -s /etc/config/network ]; then
+	if ! uci -q get network.@globals[0].packet_steering >/dev/null; then
+		uci -q batch <<-EOF
+			set network.globals='globals'
+			set network.globals.packet_steering='1'
+			set network.globals.steering_flows='0'
+		EOF
+		uci -q commit network
+	fi
+fi
+
+# 3. Install NanoPi R2S high-throughput sysctls only if not already present
+#    (loaded by S11sysctl BEFORE S20network so eth0/eth1 get lockless pfifo_fast)
+if [ ! -f /etc/sysctl.d/90-nanopi-r2s-pppoe.conf ]; then
+	mkdir -p /etc/sysctl.d
+	cat <<-'EOF' > /etc/sysctl.d/90-nanopi-r2s-pppoe.conf
+# NanoPi R2S Gigabit PPPoE forwarding tuning
+
+# Lockless TCQ_F_NOLOCK qdisc eliminates qdisc spinlock contention across RPS CPUs
+net.core.default_qdisc=pfifo_fast
+
+# Raise NAPI/RPS drain budget and backlog for 120k+ PPS bidirectional gigabit PPPoE
+net.core.netdev_budget=600
+net.core.netdev_budget_usecs=8000
+net.core.netdev_max_backlog=4096
+net.core.dev_weight=64
+net.core.dev_weight_rx_bias=2
+net.core.gro_normal_batch=16
+
+# Pure forwarding router: avoid RFS global hash lookups on forwarded packets
+net.core.rps_sock_flow_entries=0
+
+# Generous socket buffers and PMTU probing for PPPoE 1492 MTU links
+net.core.rmem_max=16777216
+net.core.wmem_max=16777216
+net.core.optmem_max=65536
+net.ipv4.tcp_rmem=4096 131072 16777216
+net.ipv4.tcp_wmem=4096 131072 16777216
+net.ipv4.tcp_mtu_probing=1
+
+# Conntrack sizing and fastpath helpers
+net.netfilter.nf_conntrack_max=131072
+net.netfilter.nf_conntrack_checksum=0
+net.netfilter.nf_conntrack_tcp_be_liberal=1
+net.netfilter.nf_conntrack_tcp_timeout_established=7440
+net.netfilter.nf_conntrack_udp_timeout=30
+net.netfilter.nf_conntrack_udp_timeout_stream=120
+EOF
+fi
+
+sysctl -e -p /etc/sysctl.d/90-nanopi-r2s-pppoe.conf >/dev/null 2>&1 || true
+
+exit 0
