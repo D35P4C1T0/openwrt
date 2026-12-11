@@ -1,0 +1,41 @@
+#!/bin/sh
+
+fail() {
+	echo "$*" >&2
+	exit 1
+}
+
+case "$1" in
+1500) lower=1508 ;;
+1492) lower=1500 ;;
+*) fail "Usage: r2s-pppoe-mtu 1500|1492" ;;
+esac
+
+[ "$(cat /tmp/sysinfo/board_name)" = friendlyarm,nanopi-r2s ] || fail 'Expected NanoPi R2S'
+[ "$(uci -q get network.wan.proto)" = pppoe ] || fail 'Expected PPPoE on wan'
+device="$(uci -q get network.wan.device)"
+echo "$device" | grep -Eq '^eth0(\.[0-9]{1,4})?$' || fail 'Expected eth0 or eth0.VID'
+[ -z "$(uci changes network)" ] || fail 'Resolve pending network changes first'
+
+stage_device() {
+	section=''
+	for candidate in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
+		[ "$(uci -q get "network.$candidate.name")" = "$1" ] || continue
+		[ -z "$section" ] || fail "Duplicate device $1; check uci changes network"
+		section="$candidate"
+	done
+	if [ -z "$section" ]; then
+		section="$(uci add network device)" || return 1
+		uci set "network.$section.name=$1" || return 1
+	fi
+	uci set "network.$section.mtu=$lower"
+}
+
+stage_device eth0 || fail 'Could not stage eth0; check uci changes network'
+if [ "$device" != eth0 ]; then
+	stage_device "$device" || fail 'Could not stage VLAN; check uci changes network'
+fi
+uci set "network.wan.mtu=$1" || fail 'Could not stage PPPoE MTU; check uci changes network'
+uci changes network
+echo 'Staged only. Apply: uci commit network && /etc/init.d/network reload'
+echo 'Discard before committing: uci revert network'

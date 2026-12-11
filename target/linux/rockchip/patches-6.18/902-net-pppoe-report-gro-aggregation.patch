@@ -1,0 +1,55 @@
+Subject: [PATCH] net: pppoe: expose completed GRO batches and segments
+
+Keep the counters per CPU so the receive path needs no shared atomic
+updates. Report system-wide totals on demand via a read-only parameter.
+
+--- a/drivers/net/ppp/pppoe.c
++++ b/drivers/net/ppp/pppoe.c
+@@ -1271,9 +1271,32 @@
++static DEFINE_PER_CPU(unsigned long, pppoe_gro_batches);
++static DEFINE_PER_CPU(unsigned long, pppoe_gro_segments);
++
++static int pppoe_gro_stats_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned long batches = 0, segments = 0;
++	int cpu;
++
++	for_each_possible_cpu(cpu) {
++		batches += READ_ONCE(per_cpu(pppoe_gro_batches, cpu));
++		segments += READ_ONCE(per_cpu(pppoe_gro_segments, cpu));
++	}
++
++	return sysfs_emit(buf, "%lu %lu\n", batches, segments);
++}
++
++static const struct kernel_param_ops pppoe_gro_stats_ops = {
++	.get = pppoe_gro_stats_get,
++};
++
++module_param_cb(gro_stats, &pppoe_gro_stats_ops, NULL, 0444);
++
+ static int pppoe_gro_complete(struct sk_buff *skb, int nhoff)
+ {
+ 	struct pppoe_hdr *phdr = (struct pppoe_hdr *)(skb->data + nhoff);
+ 	__be16 type = pppoe_hdr_proto(phdr);
+ 	struct packet_offload *ptype;
+ 	unsigned int len;
++	int err;
+ 
+ 	ptype = gro_find_complete_by_type(type);
+ 	if (!ptype)
+@@ -1286,6 +1309,11 @@
+-	return INDIRECT_CALL_INET(ptype->callbacks.gro_complete,
+-				  ipv6_gro_complete, inet_gro_complete,
+-				  skb, nhoff + PPPOE_SES_HLEN);
++	err = INDIRECT_CALL_INET(ptype->callbacks.gro_complete,
++				 ipv6_gro_complete, inet_gro_complete,
++				 skb, nhoff + PPPOE_SES_HLEN);
++	if (!err) {
++		this_cpu_inc(pppoe_gro_batches);
++		this_cpu_add(pppoe_gro_segments, NAPI_GRO_CB(skb)->count);
++	}
++	return err;
+ }
+ 
+ static struct sk_buff *pppoe_gso_segment(struct sk_buff *skb,

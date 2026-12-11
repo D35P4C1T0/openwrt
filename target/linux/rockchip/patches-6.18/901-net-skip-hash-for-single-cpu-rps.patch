@@ -1,0 +1,19 @@
+Subject: [PATCH] net: skip flow dissection for single-CPU RPS without RFS
+
+When a queue has exactly one RPS destination and no flow table, the
+hash cannot affect CPU selection. Steer even unhashable packets to that
+CPU and retain the normal local fallback if it goes offline. Leave the
+hash lazy for later consumers on the forwarding path.
+
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -5129,4 +5129,9 @@ static int get_rps_cpu(struct net_device *dev, struct sk_buff *skb,
+ 	skb_reset_network_header(skb);
++	if (!flow_table && map->len == 1) {
++		tcpu = map->cpus[0];
++		return cpu_online(tcpu) ? tcpu : -1;
++	}
++
+ 	hash = skb_get_hash(skb);
+ 	if (!hash)
+ 		goto done;
