@@ -14,23 +14,40 @@ one busy direction can no longer spread multiple flows over both CPUs.
 Compare both policies before deciding which to keep. Steering modes `0`
 and `2`, and nonzero `steering_flows`, bypass the split policy.
 
-## Experimental A53 PPPoE receive accelerator
+## Experimental A53 + RTL8153B PPPoE receive accelerator
 
-Rockchip patch 903 is included in new builds and **off by default**.
-It targets concurrent TCP downloads, not single-flow speed or upload
-encapsulation. On this GMAC, packets without an RX hash normally compete
-for one eight-entry GRO list. Before GRO, the accelerator uses ARM64
-CRC32C over the inner addresses and ports, seeded by the PPPoE session
-ID, to select one of eight lists. These are lists on the same NAPI
-instance, not CPU queues. It does not set the packet hash, change RPS,
-skip checksum checks, or bypass PPPoE, firewall or flowtable policy.
+Rockchip patches 903 and 904 are included in new builds, with the GRO
+accelerator **off by default** for clean A/B comparisons. It pairs two
+hardware mechanisms on the NanoPi R2S:
+
+1. **ARM64 CRC32C GRO bucketing (`r2s_pppoe`):** On the RK3328 GMAC,
+   packets without an RX hash normally compete for one eight-entry GRO
+   list. Before GRO, the accelerator uses ARM64 CRC32C over the inner
+   addresses and ports, seeded by the PPPoE session ID, to select one of
+   eight lists on the same NAPI instance. It does not set `skb->hash`,
+   change RPS, skip checksum checks, or bypass PPPoE, firewall, or
+   flowtable policy.
+2. **RTL8153B hardware TSO alignment (`r2s_pppoe_gro_max=16354` +
+   `rx-gro-list off` on `eth0` + `RTL8152_MAX_TX=8`):** The RTL8153B LAN
+   NIC (`r8152`) supports hardware TSO (`GTSENDV4`/`GTSENDV6`) up to
+   `agg_buf_sz - tx_desc` (`16384 - 8 = 16376` bytes), but stock
+   fraglist GRO (`rx-gro-list on`, up to ~60 KiB) forces software
+   segmentation into 10–42 individual skbs that overflow `r8152`'s
+   `tx_qlen=10` and trap `r8152` TX work on CPU2 alongside `xhci-hcd`.
+   When `r2s_pppoe_crc=1` is enabled, `nanopi-r2s-tune` disables
+   `rx-gro-list` on `eth0` and patch 903 caps PPPoE session GRO merges
+   to `16354` bytes (up to 11 TCP segments), letting forwarded PPPoE
+   flows pass directly into RTL8153B hardware TSO while leaving LAN
+   upload GRO uncapped. Patch 904 doubles `r8152` TX aggregation URBs
+   from 4 to 8 (128 KiB in flight) to keep USB 3.0 TX pipelined.
 
 The kernel checks the exact R2S device-tree compatible and accelerated
-CRC32C support at boot. The selector runs on unhashed PPPoE session
-traffic on this board, including a single inline VLAN or a stripped
-VLAN. It needs linear headers through the TCP ports. IPv4 options,
-fragments, IPv6 extension headers, UDP, padded frames and discovery
-use the original bucket. Normal GRO still decides whether to merge.
+CRC32C support at boot. The bucket selector runs on unhashed PPPoE
+session traffic on this board, including a single inline VLAN or a
+stripped VLAN. It needs linear headers through the TCP ports. IPv4
+options, fragments, IPv6 extension headers, UDP, padded frames and
+discovery use the original bucket. Normal GRO still decides whether to
+merge.
 
 Flash a rebuilt image and verify `ethtool -k eth0` shows generic receive
 offload on. Keep the steering profile, MTU and offload settings fixed.
@@ -45,23 +62,29 @@ uci commit network
 r2s-pppoe-check
 ```
 
+Optional: override the PPPoE GRO byte cap (`0` disables the cap, default
+`16354`) with `uci set 'network.@globals[0].r2s_pppoe_gro_max=16354'`.
+
 Repeat the same test. `CRC requested: Y` confirms the switch, not use.
 The eight cumulative bucket hit counts should increase across several
 buckets under load. They count selections, not successful merges; check
 the separate GRO batch statistics too. If counts stay flat, check for
 `crc32` in `/proc/cpuinfo`, GRO on the physical WAN, and eligible traffic.
-Compare at least three runs per setting, including `-P 1` as a control:
-hashing costs CPU and may hurt light loads. Compare retransmits, CPU1
-busy time, loaded latency and drops even if both reach the link limit.
-To revert, repeat the UCI commands with `r2s_pppoe_crc=0`. No reboot or
-PPP reconnect is required. Avoid changing buckets during active tests.
+Compare at least three runs per setting, including `-P 1` as a control.
+Compare retransmits, CPU1/CPU2 busy time, loaded latency and drops even
+if both reach the link limit. To revert, repeat the UCI commands with
+`r2s_pppoe_crc=0` (which also restores `rx-gro-list on` on `eth0`). No
+reboot or PPP reconnect is required. Avoid changing buckets during
+active tests.
 
 Design references: FriendlyElec NanoPi R2S wiki (hardware specs),
 Rockchip RK3328 datasheet v1.2 and TRM v1.1 part 1, chapters 4 and 22
 (CPU and GMAC DMA), Linux networking documentation on scaling and
 segmentation offloads. In Linux 6.18.66 see `stmmac_main.c` and
 `enh_desc.c` for RX descriptor handling, `net/core/gro.c` for bucket
-selection and `lib/crc/arm64/crc32.h` for CPU feature dispatch.
+selection and `gro_max_size`, `drivers/net/usb/r8152.c` for
+`RTL8152_MAX_TX`, `agg_buf_sz`, and `rtl8152_features_check()`, and
+`lib/crc/arm64/crc32.h` for CPU feature dispatch.
 
 ## Select a profile
 

@@ -1,4 +1,4 @@
-Subject: [PATCH] net: gro: distribute unhashed NanoPi R2S PPPoE TCP streams
+Subject: [PATCH] net: gro: distribute and TSO-cap NanoPi R2S PPPoE TCP streams
 
 The RK3328 GMAC supplies no RX flow hash. With multiple downloads,
 all pending PPPoE sessions and streams compete for one GRO list.
@@ -7,9 +7,18 @@ Leave skb hashes and all GRO protocol and merge checks unchanged.
 CRC bits 21..23 spread aligned runs of eight consecutive or even ports
 in either direction; the bottom three bits cluster sequential ports.
 
+In addition, cap PPPoE session GRO aggregation to r2s_pppoe_gro_max
+(default 16354 bytes, matching RTL8153B r8152 RTL_LIMITED_TSO_SIZE)
+when r2s_pppoe is enabled. With rx-gro-list disabled on WAN eth0,
+this keeps PPPoE GRO super-packets (up to 11 TCP segments) within the
+RTL8153B 16 KiB hardware TSO window after PPPoE decap and LAN Ethernet
+encapsulation, avoiding software GSO segmentation, r8152 TX queue
+overflows, and CPU2 tasklet stalls while leaving LAN upload GRO
+uncapped.
+
 --- a/net/core/gro.c
 +++ b/net/core/gro.c
-@@ -5,6 +5,12 @@
+@@ -5,9 +5,82 @@
  #include <net/busy_poll.h>
  #include <trace/events/net.h>
  #include <linux/skbuff_ref.h>
@@ -22,14 +31,16 @@ in either direction; the bottom three bits cluster sequential ports.
  
  #define MAX_GRO_SKBS 8
  
-@@ -499,6 +505,94 @@
- 	gro_complete(gro, oldest);
- }
- 
 +#ifdef CONFIG_ARM64
 +static DEFINE_STATIC_KEY_FALSE(r2s_gro_capable);
 +static bool r2s_pppoe;
 +module_param(r2s_pppoe, bool, 0644);
++
++/* Match RTL8153B (r8152) hardware TSO window (16384 - ETH/VLAN/FCS - tx_desc).
++ * 0 disables the cap. Only applies to PPPoE session traffic when r2s_pppoe=1.
++ */
++static unsigned int r2s_pppoe_gro_max = 16354;
++module_param(r2s_pppoe_gro_max, uint, 0644);
 +
 +static DEFINE_PER_CPU(unsigned long[GRO_HASH_BUCKETS], r2s_hits);
 +
@@ -61,6 +72,76 @@ in either direction; the bottom three bits cluster sequential ports.
 +}
 +late_initcall(r2s_gro_init);
 +
++static inline bool r2s_is_pppoe_ses(const struct sk_buff *skb)
++{
++	__be16 proto = skb->protocol;
++
++	if (proto == htons(ETH_P_PPP_SES))
++		return true;
++	if (eth_type_vlan(proto) && skb_headlen(skb) >= VLAN_HLEN)
++		return ((const struct vlan_hdr *)skb->data)->h_vlan_encapsulated_proto ==
++		       htons(ETH_P_PPP_SES);
++	return false;
++}
++
++static inline unsigned int r2s_pppoe_gro_limit(const struct sk_buff *p,
++					       unsigned int max_size)
++{
++	if (static_branch_unlikely(&r2s_gro_capable) && READ_ONCE(r2s_pppoe) &&
++	    r2s_is_pppoe_ses(p)) {
++		unsigned int cap = READ_ONCE(r2s_pppoe_gro_max);
++
++		if (cap && cap < max_size)
++			return cap;
++	}
++	return max_size;
++}
++#endif
++
+ static DEFINE_SPINLOCK(offload_lock);
+ 
+ /**
+@@ -95,6 +168,7 @@ int skb_gro_receive(struct sk_buff *p, s
+ 	unsigned int offset = skb_gro_offset(skb);
+ 	unsigned int headlen = skb_headlen(skb);
+ 	unsigned int len = skb_gro_len(skb);
++	unsigned int max_size;
+ 	unsigned int delta_truesize;
+ 	unsigned int new_truesize;
+ 	struct sk_buff *lp;
+@@ -112,7 +186,11 @@ int skb_gro_receive(struct sk_buff *p, s
+ 	if (skb_zcopy(p) || skb_zcopy(skb))
+ 		return -ETOOMANYREFS;
+ 
+-	if (unlikely(p->len + len >= netif_get_gro_max_size(p->dev, p) ||
++	max_size = netif_get_gro_max_size(p->dev, p);
++#ifdef CONFIG_ARM64
++	max_size = r2s_pppoe_gro_limit(p, max_size);
++#endif
++	if (unlikely(p->len + len >= max_size ||
+ 		     NAPI_GRO_CB(skb)->flush))
+ 		return -E2BIG;
+ 
+@@ -238,8 +316,13 @@ done:
+ 
+ int skb_gro_receive_list(struct sk_buff *p, struct sk_buff *skb)
+ {
++	unsigned int max_size = 65536;
++
++#ifdef CONFIG_ARM64
++	max_size = r2s_pppoe_gro_limit(p, max_size);
++#endif
+ 	/* make sure to check flush flag and to not merge */
+-	if (unlikely(p->len + skb->len >= 65536 ||
++	if (unlikely(p->len + skb->len >= max_size ||
+ 		     NAPI_GRO_CB(skb)->flush))
+ 		return -E2BIG;
+ 
+@@ -499,6 +582,60 @@ static void gro_flush_oldest(struct gro_
+ 	gro_complete(gro, oldest);
+ }
+ 
++#ifdef CONFIG_ARM64
 +static u32 r2s_pppoe_bucket(const struct sk_buff *skb)
 +{
 +	const u8 *data = skb->data;
@@ -117,7 +198,7 @@ in either direction; the bottom three bits cluster sequential ports.
  static enum gro_result dev_gro_receive(struct gro_node *gro,
  				       struct sk_buff *skb)
  {
-@@ -514,6 +608,13 @@
+@@ -514,6 +651,13 @@ static enum gro_result dev_gro_receive(s
  	if (netif_elide_gro(skb->dev))
  		goto normal;
  

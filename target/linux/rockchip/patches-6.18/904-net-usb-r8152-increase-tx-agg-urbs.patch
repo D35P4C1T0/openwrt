@@ -1,0 +1,24 @@
+Subject: [PATCH] net: usb: r8152: increase TX aggregation URBs to 8 for gigabit pipelining
+
+The upstream r8152 driver allocates only 4 x 16 KiB TX aggregation URBs
+(64 KiB in flight, ~0.5 ms at 1 Gbps) compared to 10 RX URBs. Under
+sustained gigabit PPPoE forwarding on NanoPi R2S (RK3328 DWC3 USB 3.0 +
+RTL8153B), draining all 4 TX URBs forces write_bulk_callback() on CPU2
+(the xhci-hcd IRQ CPU) to reschedule tx_tl on CPU2 and introduces small
+inter-URB gaps.
+
+Increasing RTL8152_MAX_TX from 4 to 8 (128 KiB total TX buffer pool)
+matches the RX pipeline depth and keeps tx_free populated across bursts
+with minimal memory cost (+64 KiB per adapter).
+
+--- a/drivers/net/usb/r8152.c
++++ b/drivers/net/usb/r8152.c
+@@ -766,7 +766,7 @@ enum rtl8152_speed {
+ #define is_speed_5000(_speed)	(((_speed) & (_5000bps | LINK_STATUS)) == (_5000bps | LINK_STATUS))
+ #define is_flow_control(_speed)	(((_speed) & (_tx_flow | _rx_flow)) == (_tx_flow | _rx_flow))
+ 
+-#define RTL8152_MAX_TX		4
++#define RTL8152_MAX_TX		8
+ #define RTL8152_MAX_RX		10
+ #define INTBUFSIZE		2
+ 

@@ -31,15 +31,41 @@ set_sysfs() {
 }
 
 tune_pppoe_gro() {
-	local enabled param=/sys/module/gro/parameters/r2s_pppoe
+	local enabled gro_max gro_list
+	local param=/sys/module/gro/parameters/r2s_pppoe
+	local max_param=/sys/module/gro/parameters/r2s_pppoe_gro_max
 	[ "$(cat /tmp/sysinfo/board_name)" = friendlyarm,nanopi-r2s ] || return 0
 	enabled="$(uci -q get 'network.@globals[0].r2s_pppoe_crc')"
 	case "$enabled" in
-	''|0) enabled=0 ;;
-	1) [ -w "$param" ] || { log_err 'R2S PPPoE GRO patch unavailable'; return 0; } ;;
-	*) log_err "Invalid r2s_pppoe_crc: $enabled"; enabled=0 ;;
+	''|0) enabled=0; gro_list=on ;;
+	1)
+		[ -w "$param" ] || { log_err 'R2S PPPoE GRO patch unavailable'; return 0; }
+		gro_list=off
+		;;
+	*) log_err "Invalid r2s_pppoe_crc: $enabled"; enabled=0; gro_list=on ;;
 	esac
+	if [ "$enabled" = 1 ] && [ -w "$max_param" ]; then
+		gro_max="$(uci -q get 'network.@globals[0].r2s_pppoe_gro_max')"
+		case "$gro_max" in
+		'') gro_max=16354 ;;
+		*[!0-9]*)
+			log_err "Invalid r2s_pppoe_gro_max: $gro_max"
+			gro_max=16354
+			;;
+		*)
+			if [ "$gro_max" -ne 0 ] && { [ "$gro_max" -lt 1500 ] || [ "$gro_max" -gt 65536 ]; }; then
+				log_err "Out-of-range r2s_pppoe_gro_max: $gro_max"
+				gro_max=16354
+			fi
+			;;
+		esac
+		set_sysfs "$gro_max" "$max_param"
+	fi
 	set_sysfs "$enabled" "$param"
+	if command -v ethtool >/dev/null 2>&1 && [ -d /sys/class/net/eth0 ]; then
+		ethtool -K eth0 rx-gro-list "$gro_list" 2>/dev/null || \
+			log_err "ethtool -K eth0 rx-gro-list $gro_list failed"
+	fi
 }
 
 tune_cpufreq() {
