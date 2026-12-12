@@ -42,14 +42,16 @@ tune_runtime() {
 	if [ -d /sys/class/net/eth0 ]; then
 		set_sysfs 2 /sys/class/net/eth0/napi_defer_hard_irqs
 		set_sysfs 30000 /sys/class/net/eth0/gro_flush_timeout
-		ip link set dev eth0 txqueuelen 2000 2>/dev/null || \
+		ip link set dev eth0 qlen 2000 2>/dev/null || \
+			ip link set dev eth0 txqueuelen 2000 2>/dev/null || \
 			log_err "failed setting eth0 txqueuelen"
 	fi
 
 	if [ -d /sys/class/net/eth1 ]; then
 		set_sysfs 2 /sys/class/net/eth1/napi_defer_hard_irqs
 		set_sysfs 20000 /sys/class/net/eth1/gro_flush_timeout
-		ip link set dev eth1 txqueuelen 2000 2>/dev/null || \
+		ip link set dev eth1 qlen 2000 2>/dev/null || \
+			ip link set dev eth1 txqueuelen 2000 2>/dev/null || \
 			log_err "failed setting eth1 txqueuelen"
 	fi
 

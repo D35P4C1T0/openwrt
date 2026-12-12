@@ -3,10 +3,14 @@ Subject: [PATCH] arm64: dts: rockchip: tune NanoPi R2S for gigabit PPPoE through
 
 Add higher CPU operating performance points (1392 MHz and 1512 MHz, both
 supported by clk-rk3328.c and within the RK805 vdd_arm 1.45V regulator
-limit), tune the integrated Synopsys GMAC (gmac2io / WAN) DMA burst
-parameters (8-beat TX/RX PBL with address-aligned fixed bursts), and
-configure xHCI hardware interrupt moderation (20 us) plus USB2 LPM
-disable on the USB 3.0 DWC3 controller hosting the RTL8153B LAN NIC.
+limit) and configure xHCI hardware interrupt moderation (20 us) plus USB2
+LPM disable on the USB 3.0 DWC3 controller hosting the RTL8153B LAN NIC.
+
+Leave &gmac2io at the upstream rk3328.dtsi DMA burst defaults
+(snps,txpbl = <0x4>): overriding txpbl/rxpbl to 0x8 with snps,aal and
+snps,fixed-burst breaks RK3328 TX checksum offload on full-size frames
+and caps raw GMAC throughput (~360 Mbps TX / ~700 Mbps RX with RX FIFO
+overflows).
 
 Note: Sustained 1512 MHz operation under full gigabit routing load
 requires adequate heatsinking (such as the standard aluminum R2S case
@@ -14,7 +18,7 @@ with thermal pad).
 
 --- a/arch/arm64/boot/dts/rockchip/rk3328-nanopi-r2s.dts
 +++ b/arch/arm64/boot/dts/rockchip/rk3328-nanopi-r2s.dts
-@@ -10,4 +10,35 @@
+@@ -10,4 +10,28 @@
  / {
  	model = "FriendlyElec NanoPi R2S";
  	compatible = "friendlyarm,nanopi-r2s", "rockchip,rk3328";
@@ -32,13 +36,6 @@ with thermal pad).
 +		opp-microvolt = <1375000>;
 +		clock-latency-ns = <40000>;
 +	};
-+};
-+
-+&gmac2io {
-+	snps,aal;
-+	snps,fixed-burst;
-+	snps,txpbl = <0x8>;
-+	snps,rxpbl = <0x8>;
 +};
 +
 +&usbdrd3 {
