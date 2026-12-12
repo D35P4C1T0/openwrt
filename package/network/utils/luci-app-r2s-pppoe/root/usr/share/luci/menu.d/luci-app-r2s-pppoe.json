@@ -1,0 +1,14 @@
+{
+	"admin/network/r2s-pppoe": {
+		"title": "R2S PPPoE",
+		"order": 85,
+		"action": {
+			"type": "view",
+			"path": "network/r2s-pppoe"
+		},
+		"depends": {
+			"acl": [ "luci-app-r2s-pppoe" ],
+			"uci": { "network": true }
+		}
+	}
+}

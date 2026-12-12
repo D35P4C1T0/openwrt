@@ -1,0 +1,18 @@
+{
+	"luci-app-r2s-pppoe": {
+		"description": "Grant access to NanoPi R2S PPPoE RPS profile settings",
+		"read": {
+			"file": {
+				"/sys/class/net/eth0/queues/rx-0/rps_cpus": [ "read" ],
+				"/sys/class/net/eth1/queues/rx-0/rps_cpus": [ "read" ],
+				"/sys/module/pppoe/parameters/gro_stats": [ "read" ],
+				"/sys/class/thermal/thermal_zone0/temp": [ "read" ],
+				"/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq": [ "read" ]
+			},
+			"uci": [ "network" ]
+		},
+		"write": {
+			"uci": [ "network" ]
+		}
+	}
+}
