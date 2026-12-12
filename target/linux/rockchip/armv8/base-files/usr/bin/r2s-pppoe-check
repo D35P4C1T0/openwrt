@@ -38,6 +38,12 @@ benchmark_session() {
 [ "$1" != --benchmark ] || { benchmark_session; exit $?; }
 
 gro_stats=/sys/module/pppoe/parameters/gro_stats
+gro_params=/sys/module/gro/parameters
+if [ "$(cat /tmp/sysinfo/board_name)" = friendlyarm,nanopi-r2s ] &&
+	[ -r "$gro_params/r2s_pppoe" ]; then
+	echo "PPPoE GRO CRC requested: $(cat "$gro_params/r2s_pppoe")"
+	echo "PPPoE GRO bucket hits: $(cat "$gro_params/r2s_buckets")"
+fi
 if [ "$1" = --sample ]; then
 	cpu_start="$(grep '^cpu[0-9]' /proc/stat)"
 	if [ -r "$gro_stats" ]; then

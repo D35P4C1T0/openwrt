@@ -30,6 +30,18 @@ set_sysfs() {
 	fi
 }
 
+tune_pppoe_gro() {
+	local enabled param=/sys/module/gro/parameters/r2s_pppoe
+	[ "$(cat /tmp/sysinfo/board_name)" = friendlyarm,nanopi-r2s ] || return 0
+	enabled="$(uci -q get 'network.@globals[0].r2s_pppoe_crc')"
+	case "$enabled" in
+	''|0) enabled=0 ;;
+	1) [ -w "$param" ] || { log_err 'R2S PPPoE GRO patch unavailable'; return 0; } ;;
+	*) log_err "Invalid r2s_pppoe_crc: $enabled"; enabled=0 ;;
+	esac
+	set_sysfs "$enabled" "$param"
+}
+
 tune_cpufreq() {
 	local gov
 	for gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
@@ -39,6 +51,7 @@ tune_cpufreq() {
 
 # Link-safe tuning: never drops carrier or restarts PHY autonegotiation.
 tune_runtime() {
+	tune_pppoe_gro
 	if [ -d /sys/class/net/eth0 ]; then
 		set_sysfs 2 /sys/class/net/eth0/napi_defer_hard_irqs
 		set_sysfs 30000 /sys/class/net/eth0/gro_flush_timeout

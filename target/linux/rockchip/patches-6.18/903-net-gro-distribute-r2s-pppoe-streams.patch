@@ -1,0 +1,133 @@
+Subject: [PATCH] net: gro: distribute unhashed NanoPi R2S PPPoE TCP streams
+
+The RK3328 GMAC supplies no RX flow hash. With multiple downloads,
+all pending PPPoE sessions and streams compete for one GRO list.
+Use the ARM64 CRC32C implementation for a local bucket hint only.
+Leave skb hashes and all GRO protocol and merge checks unchanged.
+CRC bits 21..23 spread aligned runs of eight consecutive or even ports
+in either direction; the bottom three bits cluster sequential ports.
+
+--- a/net/core/gro.c
++++ b/net/core/gro.c
+@@ -5,6 +5,12 @@
+ #include <net/busy_poll.h>
+ #include <trace/events/net.h>
+ #include <linux/skbuff_ref.h>
++#include <linux/crc32.h>
++#include <linux/if_pppox.h>
++#include <linux/ppp_defs.h>
++#include <linux/of.h>
++#include <linux/moduleparam.h>
++#include <net/ip.h>
+ 
+ #define MAX_GRO_SKBS 8
+ 
+@@ -499,6 +505,94 @@
+ 	gro_complete(gro, oldest);
+ }
+ 
++#ifdef CONFIG_ARM64
++static DEFINE_STATIC_KEY_FALSE(r2s_gro_capable);
++static bool r2s_pppoe;
++module_param(r2s_pppoe, bool, 0644);
++
++static DEFINE_PER_CPU(unsigned long[GRO_HASH_BUCKETS], r2s_hits);
++
++static int r2s_hits_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned int bucket, cpu, len = 0;
++
++	for (bucket = 0; bucket < GRO_HASH_BUCKETS; bucket++) {
++		unsigned long total = 0;
++
++		for_each_possible_cpu(cpu)
++			total += READ_ONCE(per_cpu(r2s_hits, cpu)[bucket]);
++		len += sysfs_emit_at(buf, len, "%s%lu", bucket ? " " : "", total);
++	}
++	return len + sysfs_emit_at(buf, len, "\n");
++}
++
++static const struct kernel_param_ops r2s_hits_ops = {
++	.get = r2s_hits_get,
++};
++module_param_cb(r2s_buckets, &r2s_hits_ops, NULL, 0444);
++
++static int __init r2s_gro_init(void)
++{
++	if (of_machine_is_compatible("friendlyarm,nanopi-r2s") &&
++	    (crc32_optimizations() & CRC32C_OPTIMIZATION))
++		static_branch_enable(&r2s_gro_capable);
++	return 0;
++}
++late_initcall(r2s_gro_init);
++
++static u32 r2s_pppoe_bucket(const struct sk_buff *skb)
++{
++	const u8 *data = skb->data;
++	unsigned int offset = 0, start, end;
++	__be16 proto = skb->protocol;
++	const struct pppoe_hdr *ph;
++	u32 bucket;
++
++	if (eth_type_vlan(proto)) {
++		if (skb_headlen(skb) < VLAN_HLEN)
++			return 0;
++		proto = ((const struct vlan_hdr *)data)->h_vlan_encapsulated_proto;
++		offset = VLAN_HLEN;
++	}
++	if (proto != htons(ETH_P_PPP_SES) ||
++	    skb_headlen(skb) < offset + PPPOE_SES_HLEN)
++		return 0;
++	ph = (const struct pppoe_hdr *)(data + offset);
++	if (ph->ver != 1 || ph->type != 1 || ph->code ||
++	    ntohs(ph->length) + sizeof(*ph) + offset != skb->len)
++		return 0;
++	offset += PPPOE_SES_HLEN;
++	switch (get_unaligned_be16(data + offset - 2)) {
++	case PPP_IP: {
++		const struct iphdr *iph = (const struct iphdr *)(data + offset);
++
++		end = offset + sizeof(*iph) + sizeof(__be32);
++		if (skb_headlen(skb) < end || iph->version != 4 || iph->ihl != 5 ||
++		    iph->protocol != IPPROTO_TCP || ip_is_fragment(iph))
++			return 0;
++		start = offset + offsetof(struct iphdr, saddr);
++		break;
++	}
++	case PPP_IPV6: {
++		const struct ipv6hdr *ip6h = (const struct ipv6hdr *)(data + offset);
++
++		end = offset + sizeof(*ip6h) + sizeof(__be32);
++		if (skb_headlen(skb) < end || ip6h->version != 6 ||
++		    ip6h->nexthdr != IPPROTO_TCP)
++			return 0;
++		start = offset + offsetof(struct ipv6hdr, saddr);
++		break;
++	}
++	default:
++		return 0;
++	}
++	bucket = (crc32c(ntohs(ph->sid), data + start, end - start) >> 21) &
++		 (GRO_HASH_BUCKETS - 1);
++	this_cpu_inc(r2s_hits[bucket]);
++	return bucket;
++}
++#endif
++
+ static enum gro_result dev_gro_receive(struct gro_node *gro,
+ 				       struct sk_buff *skb)
+ {
+@@ -514,6 +608,13 @@
+ 	if (netif_elide_gro(skb->dev))
+ 		goto normal;
+ 
++#ifdef CONFIG_ARM64
++	if (static_branch_unlikely(&r2s_gro_capable) && READ_ONCE(r2s_pppoe) &&
++	    !skb_get_hash_raw(skb)) {
++		bucket = r2s_pppoe_bucket(skb);
++		gro_list = &gro->hash[bucket];
++	}
++#endif
+ 	gro_list_prepare(&gro_list->list, skb);
+ 
+ 	rcu_read_lock();
