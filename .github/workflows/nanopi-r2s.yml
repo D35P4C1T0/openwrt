@@ -30,6 +30,8 @@ jobs:
 
       - name: Build firmware from source
         run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
           cp nanopi-r2s-pppoe.config .config
           make defconfig
           make -j"$(nproc)" V=s
